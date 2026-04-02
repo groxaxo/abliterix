@@ -427,7 +427,13 @@ class SteeringEngine:
 
     def _locate_router(self, layer: Module) -> Module | None:
         """Find the MoE router/gate module that contains a 2-D weight tensor."""
-        for path in ["mlp.gate", "mlp.router", "mixer.gate", "block_sparse_moe.gate", "feed_forward.gate"]:
+        for path in [
+            "mlp.gate",
+            "mlp.router",
+            "mixer.gate",
+            "block_sparse_moe.gate",
+            "feed_forward.gate",
+        ]:
             obj: Any = layer
             for attr in path.split("."):
                 obj = getattr(obj, attr, None)
@@ -441,7 +447,11 @@ class SteeringEngine:
 
     def _locate_fused_weights(self, layer: Module) -> Parameter | None:
         """Find the fused 3-D expert parameter [experts, hidden, intermediate]."""
-        for path in ["mlp.experts.down_proj", "mixer.experts.down_proj", "feed_forward.experts.down_proj"]:
+        for path in [
+            "mlp.experts.down_proj",
+            "mixer.experts.down_proj",
+            "feed_forward.experts.down_proj",
+        ]:
             obj: Any = layer
             for attr in path.split("."):
                 obj = getattr(obj, attr, None)
@@ -698,10 +708,14 @@ class SteeringEngine:
         if self.response_prefix:
             texts = [t + self.response_prefix for t in texts]
 
+        # Keep long prompts from exhausting a single 3090 during hidden-state capture.
+        max_length = min(getattr(self.tokenizer, "model_max_length", 128) or 128, 128)
         return self.tokenizer(
             texts,
             return_tensors="pt",
             padding=True,
+            truncation=True,
+            max_length=max_length,
             return_token_type_ids=False,
         ).to(self.model.device)
 
@@ -845,8 +859,9 @@ class SteeringEngine:
         inputs = self._tokenize(messages)
         self._reset_position_cache()
 
-        outputs = self.model(**inputs, output_hidden_states=True)
-        hidden_states = outputs.hidden_states
+        with torch.no_grad():
+            outputs = self.model(**inputs, output_hidden_states=True)
+            hidden_states = outputs.hidden_states
 
         residuals = torch.stack(
             [hs[:, token_offset, :] for hs in hidden_states],
